@@ -22,6 +22,14 @@ LOGIN_URL = "https://wispbyte.com/client"
 # 按优先级尝试多个选择器（id -> type -> name -> placeholder）
 EMAIL_SELECTORS = ['input#email', 'input[type="email"]', 'input[name="email"]', 'input[placeholder*="Email"]']
 PASSWORD_SELECTORS = ['input#password', 'input[type="password"]', 'input[name="password"]']
+
+# 控制台 Start/Restart 按钮选择器：控制台页改版后按钮可能不再是 #start-btn/#restart-btn，
+# 按优先级尝试多个选择器（id -> 文字 -> id 包含）
+START_BUTTON_SELECTORS = [
+    'button#start-btn', 'button#restart-btn',
+    'button:contains("Start")', 'button:contains("Restart")',
+    '[id*="start-btn"]', '[id*="restart-btn"]',
+]
 DASHBOARD_URL = "https://wispbyte.com/client/dashboard"
 CONSOLE_URL_TEMPLATE = "https://wispbyte.com/client/servers/{identifier}/console"
 REWARD_VIDEO_URL = "https://wispbyte.com/client/reward-video"
@@ -818,29 +826,34 @@ def restart_server(sb, identifier: str) -> bool:
     block_ads_modals(sb)
 
     # ── Step 2: 点击 Start / Restart ──
-    start_btn = None
-    for btn_sel, btn_name in [('button#start-btn', 'Start'), ('button#restart-btn', 'Restart')]:
-        try:
-            start_btn = sb.wait_for_element_visible(btn_sel, timeout=8)
-            log(f"找到 {btn_name} 按钮")
-            break
-        except Exception:
-            continue
-
-    if not start_btn:
-        log("未找到 Start/Restart 按钮", "ERROR")
-        return False
-
-    try:
-        start_btn.click()
-        log("✅ 已点击 Start/Restart 按钮")
-    except Exception:
-        try:
-            sb.execute_script("document.querySelector('#start-btn, #restart-btn').click()")
-            log("✅ 已通过 JS 点击 Start/Restart 按钮")
-        except Exception as e:
-            log(f"点击 Start/Restart 失败: {e}", "ERROR")
+    start_sel = find_visible_selector(sb, START_BUTTON_SELECTORS, timeout=8)
+    if not start_sel:
+        # JS 兜底：按按钮文字找可见的 Start/Restart 按钮
+        clicked = sb.execute_script('''
+            var btns = [...document.querySelectorAll('button')];
+            var b = btns.find(function(x) {
+                return /start|restart/i.test(x.textContent) && x.offsetParent !== null;
+            });
+            if (b) { b.click(); return b.textContent.trim(); }
+            return null;
+        ''')
+        if clicked:
+            log(f"✅ 已通过 JS 点击 Start/Restart 按钮 ({clicked})")
+        else:
+            log("未找到 Start/Restart 按钮", "ERROR")
             return False
+    else:
+        log(f"找到 Start/Restart 按钮 ({start_sel})")
+        try:
+            sb.click(start_sel)
+            log("✅ 已点击 Start/Restart 按钮")
+        except Exception:
+            try:
+                sb.execute_script(f'document.querySelector({json.dumps(start_sel)}).click()')
+                log("✅ 已通过 JS 点击 Start/Restart 按钮")
+            except Exception as e:
+                log(f"点击 Start/Restart 失败: {e}", "ERROR")
+                return False
 
     # 等待页面响应
     time.sleep(3)
