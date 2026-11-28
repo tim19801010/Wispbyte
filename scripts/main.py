@@ -17,6 +17,11 @@ from seleniumbase.common.exceptions import TimeoutException
 
 # ====================== 配置 ======================
 LOGIN_URL = "https://wispbyte.com/client"
+
+# 登录表单选择器：Wispbyte 登录页改版后邮箱框可能不再是 id="email"，
+# 按优先级尝试多个选择器（id -> type -> name -> placeholder）
+EMAIL_SELECTORS = ['input#email', 'input[type="email"]', 'input[name="email"]', 'input[placeholder*="Email"]']
+PASSWORD_SELECTORS = ['input#password', 'input[type="password"]', 'input[name="password"]']
 DASHBOARD_URL = "https://wispbyte.com/client/dashboard"
 CONSOLE_URL_TEMPLATE = "https://wispbyte.com/client/servers/{identifier}/console"
 REWARD_VIDEO_URL = "https://wispbyte.com/client/reward-video"
@@ -644,28 +649,41 @@ def _execute_reward_ad_watch(sb, identifier: str) -> bool:
 
 
 # ====================== 登录流程 ======================
+def find_visible_selector(sb, candidates, timeout=5):
+    """按顺序尝试多个选择器，返回第一个可见的，未找到返回 None。"""
+    for sel in candidates:
+        try:
+            sb.wait_for_element_visible(sel, timeout=timeout)
+            return sel
+        except Exception:
+            continue
+    return None
+
+
 def login(sb, email: str, password: str) -> bool:
     log("访问登录页...")
     sb.uc_open_with_reconnect(LOGIN_URL, reconnect_time=10)
     time.sleep(4)
 
-    try:
-        sb.wait_for_element_visible('input#email', timeout=15)
-        log("✅ 找到登录表单")
-    except TimeoutException:
+    email_sel = find_visible_selector(sb, EMAIL_SELECTORS, timeout=8)
+    if not email_sel:
         log("未找到登录表单，尝试重新连接...", "WARN")
         sb.uc_open_with_reconnect(LOGIN_URL, reconnect_time=10)
         time.sleep(5)
-        try:
-            sb.wait_for_element_visible('input#email', timeout=10)
-        except TimeoutException:
-            log("仍然未找到登录表单", "ERROR")
-            return False
+        email_sel = find_visible_selector(sb, EMAIL_SELECTORS, timeout=8)
+    if not email_sel:
+        log("仍然未找到登录表单", "ERROR")
+        return False
+    log(f"✅ 找到登录表单 ({email_sel})")
 
     log("填写登录信息...")
-    sb.type('input#email', email)
+    sb.type(email_sel, email)
     time.sleep(0.5)
-    sb.type('input#password', password)
+    password_sel = find_visible_selector(sb, PASSWORD_SELECTORS, timeout=8)
+    if not password_sel:
+        log("未找到密码输入框", "ERROR")
+        return False
+    sb.type(password_sel, password)
     time.sleep(0.5)
 
     if not wait_for_turnstile_success(sb, timeout=35):
@@ -673,10 +691,16 @@ def login(sb, email: str, password: str) -> bool:
         return False
 
     log("提交登录...")
-    try:
-        sb.click('button.login-btn')
-    except Exception:
-        sb.execute_script('document.querySelector("form#login-form").submit()')
+    submitted = False
+    for btn_sel in ['button.login-btn', 'button:contains("Log In")']:
+        try:
+            sb.click(btn_sel)
+            submitted = True
+            break
+        except Exception:
+            continue
+    if not submitted:
+        sb.execute_script('var f=document.querySelector("form#login-form"); if(f){f.submit();}')
 
     log("等待跳转到仪表盘...")
     for _ in range(15):
@@ -911,17 +935,20 @@ def process_account(idx: int, email: str, password: str, tg_token: str, tg_chat:
                 screenshot = take_screenshot(sb, idx, "login-fail")
                 send_tg_photo(tg_token, tg_chat, screenshot,
                               f"❌ 登录失败\n账号: {mask_email(email)}\n\nWispbyte Auto Restart")
-                return
+                return False
 
             servers = get_servers(sb)
             if not servers:
                 screenshot = take_screenshot(sb, idx, "no-server")
                 send_tg_photo(tg_token, tg_chat, screenshot,
                               f"❌ 未找到服务器\n账号: {mask_email(email)}\n\nWispbyte Auto Restart")
-                return
+                return False
 
+            all_ok = True
             for si, server_id in enumerate(servers, start=1):
                 success = restart_server(sb, server_id)
+                if not success:
+                    all_ok = False
                 suffix = f"done-{si}" if len(servers) > 1 else "done"
                 screenshot = take_screenshot(sb, idx, suffix)
                 status_icon = "✅" if success else "❌"
@@ -934,11 +961,14 @@ def process_account(idx: int, email: str, password: str, tg_token: str, tg_chat:
                 )
                 send_tg_photo(tg_token, tg_chat, screenshot, caption)
 
+            return all_ok
+
         except Exception as e:
             log(f"账号 {idx} 处理异常: {e}", "ERROR")
             screenshot = take_screenshot(sb, idx, "exception")
             send_tg_photo(tg_token, tg_chat, screenshot,
                           f"❌ 脚本异常\n账号: {mask_email(email)}\n信息: {str(e)[:200]}\n\nWispbyte Auto Restart")
+            return False
 
 
 # ====================== 账号加载 ======================
@@ -1017,14 +1047,20 @@ def main():
                     for idx, (email, password) in enumerate(all_accounts, start=1)]
         log("未指定账号，运行全部账号")
 
+    failed = []
     for run_order, (idx, email, password) in enumerate(selected):
         if run_order > 0:
             restart_warp()
-        process_account(idx, email, password, tg_token, tg_chat)
+        ok = process_account(idx, email, password, tg_token, tg_chat)
+        if not ok:
+            failed.append(email)
         if run_order < len(selected) - 1:
             time.sleep(5)
 
     log("所有账号处理完毕")
+    if failed:
+        log(f"失败账号: {len(failed)} 个", "ERROR")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
