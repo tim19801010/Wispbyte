@@ -44,16 +44,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install seleniumbase==4.60.4 pyvirtualdisplay requests
 
-      - name: 启动 hysteria2 节点代理
+      - name: 启动 sing-box 家宽节点代理
         env:
-          HY2_CONFIG: ${{ secrets.HY2_CONFIG }}
+          SB_CONFIG: ${{ secrets.SB_CONFIG }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          printf '%s' "$HY2_CONFIG" > /tmp/hy2.yaml
-          gh release download --repo apernet/hysteria --pattern 'hysteria-linux-amd64' --output /tmp/hysteria --clobber
-          chmod +x /tmp/hysteria
-          /tmp/hysteria version || true
-          nohup /tmp/hysteria client -c /tmp/hy2.yaml > /tmp/hy2.log 2>&1 &
+          printf '%s' "$SB_CONFIG" > /tmp/sb.json
+          gh release download --repo SagerNet/sing-box --pattern 'sing-box-*-linux-amd64.tar.gz' --output /tmp/sing-box.tar.gz --clobber
+          tar -xzf /tmp/sing-box.tar.gz -C /tmp
+          SB_BIN=$(find /tmp -maxdepth 2 -name sing-box -type f | head -1)
+          chmod +x "$SB_BIN"
+          "$SB_BIN" version || true
+          nohup "$SB_BIN" run -c /tmp/sb.json > /tmp/sb.log 2>&1 &
           ok=""
           for i in $(seq 1 30); do
             if IP=$(curl -s --max-time 5 --socks5-hostname 127.0.0.1:1080 https://api.ipify.org 2>/dev/null) && [ -n "$IP" ]; then
@@ -63,7 +65,7 @@ jobs:
             fi
             sleep 2
           done
-          if [ -z "$ok" ]; then echo "节点代理未通，hysteria 日志:"; cat /tmp/hy2.log; exit 1; fi
+          if [ -z "$ok" ]; then echo "节点代理未通，sing-box 日志:"; cat /tmp/sb.log; exit 1; fi
 
       - name: 执行重启脚本
         env:
